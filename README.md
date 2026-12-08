@@ -23,6 +23,7 @@ You can unmarshal ZON data into custom Go structs using the `zon` struct tag.
 - Struct tags specify the matching ZON field name (e.g. `zon:"url"`).
 - `omitempty` can be used on struct fields to indicate that they should be skipped when their value is empty.
 - Fields tagged with `zon:"-"` are completely ignored during decoding and encoding.
+- As in Zig's `std.zon.parse`, a float literal decodes into an integer field only if it is exactly integral and in range: `1.0` and `1e3` decode into an `int`, `1.5` is an error.
 
 ```go
 package main
@@ -485,3 +486,5 @@ go test ./...
 go test -race ./...
 go vet ./...
 ```
+
+With `ZON_TEST_ZIG=/path/to/zig` set, the tests also check the library against Zig itself, including a differential fuzz test that generates random ZON documents and compares every verdict and value with Zig's own parser. See CONFORMANCE.md.
