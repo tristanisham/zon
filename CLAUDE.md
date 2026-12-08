@@ -35,3 +35,6 @@ boundaries. Build with `go build -o build/zon ./cmd/zon`.
   independently refreshed its reference results, and corrected further defects.
   The earlier claim that only leading-zero decimal integers were wrong was
   incomplete; CONFORMANCE.md records the current results.
+- 2026-12-08: Ported the differential fuzz test and Zig-style decoding of
+  integral float literals into integer types from the closed PR #1. Both run
+  against Zig 0.17.0 and 0.17.1 with `ZON_TEST_ZIG`; see CONFORMANCE.md.

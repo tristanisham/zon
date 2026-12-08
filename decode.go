@@ -16,8 +16,10 @@ import (
 // (.{ .a = 1 }) into Go structs (by `zon` tag or field name) or maps with
 // string keys; tuples (.{ 1, 2 }) into slices or arrays; strings, numbers,
 // bools, and null into the corresponding kinds. Enum literals (.debug) decode
-// into an EnumLiteral or a string. Unknown struct fields are ignored. Into an
-// any, ZON decodes to map[string]any, []any, string, int64/uint64/*big.Int/float64,
+// into an EnumLiteral or a string. As in Zig's std.zon.parse, a float literal
+// decodes into an integer type (or big.Int) only if its value is exactly
+// integral and fits: 1.0 and 1e3 do, 1.5 does not. Unknown struct fields are
+// ignored. Into an any, ZON decodes to map[string]any, []any, string, int64/uint64/*big.Int/float64,
 // bool, EnumLiteral, or nil.
 func Unmarshal(data []byte, v any) error {
 	root, err := parse(string(data))
@@ -158,9 +160,17 @@ func decodeEnum(nd enumNode, rv reflect.Value) error {
 var bigIntType = reflect.TypeFor[big.Int]()
 
 func decodeNumber(nd numberNode, rv reflect.Value) error {
-	if rv.Type() == bigIntType && !nd.isFloat {
-		n, ok := new(big.Int).SetString(nd.raw, 0)
-		if !ok {
+	if rv.Type() == bigIntType {
+		var n *big.Int
+		var err error
+		if nd.isFloat {
+			n, err = integralFloat(nd.raw, maxBigIntBits)
+		} else if v, ok := new(big.Int).SetString(nd.raw, 0); ok {
+			n = v
+		} else {
+			err = strconv.ErrSyntax
+		}
+		if err != nil {
 			return numErr(nd, rv)
 		}
 		rv.Set(reflect.ValueOf(*n))
@@ -168,14 +178,26 @@ func decodeNumber(nd numberNode, rv reflect.Value) error {
 	}
 	switch rv.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		i, err := parseInt(nd.raw)
+		var i int64
+		var err error
+		if nd.isFloat {
+			i, err = floatToInt(nd.raw)
+		} else {
+			i, err = parseInt(nd.raw)
+		}
 		if err != nil || rv.OverflowInt(i) {
 			return numErr(nd, rv)
 		}
 		rv.SetInt(i)
 		return nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		u, err := parseUint(nd.raw)
+		var u uint64
+		var err error
+		if nd.isFloat {
+			u, err = floatToUint(nd.raw)
+		} else {
+			u, err = parseUint(nd.raw)
+		}
 		if err != nil || rv.OverflowUint(u) {
 			return numErr(nd, rv)
 		}
@@ -350,6 +372,62 @@ func parseFloat(raw string) (float64, error) {
 		return f, nil
 	}
 	return f, err
+}
+
+// f128Prec is the significand precision of Zig's f128, in which ZON float
+// literals are held before std.zon.parse converts them to a target type.
+const f128Prec = 113
+
+// maxBigIntBits bounds a float literal decoded into a big.Int. Zig's widest
+// integer type, u65535, sets the same limit.
+const maxBigIntBits = 65535
+
+// integralFloat returns the float literal raw rounded to f128 precision, if
+// that value is finite, exactly integral, and fits in maxBits magnitude bits.
+// As in Zig's std.zon.parse, a float literal decodes into an integer type only
+// when it is exactly integral. The size check comes before the conversion, so
+// a short literal such as 1e600000000 cannot make it build a huge integer.
+func integralFloat(raw string, maxBits int) (*big.Int, error) {
+	s := strings.ReplaceAll(raw, "_", "")
+	if u := strings.TrimPrefix(s, "-"); strings.HasPrefix(u, "0x") && !strings.ContainsAny(u, "pP") {
+		s += "p0"
+	}
+	f, _, err := big.ParseFloat(s, 0, f128Prec, big.ToNearestEven)
+	if err != nil {
+		return nil, err
+	}
+	if f.IsInf() || !f.IsInt() {
+		return nil, strconv.ErrSyntax
+	}
+	if f.MantExp(nil) > maxBits {
+		return nil, strconv.ErrRange
+	}
+	i, _ := f.Int(nil)
+	return i, nil
+}
+
+// floatToInt converts an exactly integral float literal to an int64.
+func floatToInt(raw string) (int64, error) {
+	i, err := integralFloat(raw, 64)
+	if err != nil {
+		return 0, err
+	}
+	if !i.IsInt64() {
+		return 0, strconv.ErrRange
+	}
+	return i.Int64(), nil
+}
+
+// floatToUint converts an exactly integral float literal to a uint64.
+func floatToUint(raw string) (uint64, error) {
+	i, err := integralFloat(raw, 64)
+	if err != nil {
+		return 0, err
+	}
+	if !i.IsUint64() {
+		return 0, strconv.ErrRange
+	}
+	return i.Uint64(), nil
 }
 
 // renderNode serializes a parsed node back to compact ZON. It is used to feed

@@ -165,11 +165,7 @@ func TestReferenceCorpus(t *testing.T) {
 func revalidateReference(t *testing.T, zig string, cases []referenceCase) {
 	t.Helper()
 	dir := t.TempDir()
-	oracle := filepath.Join(dir, "oracle")
-	cmd := exec.Command(zig, "build-exe", "testdata/oracle/oracle.zig", "-OReleaseSafe", "-femit-bin="+oracle, "--cache-dir", filepath.Join(dir, "cache"), "--global-cache-dir", filepath.Join(os.TempDir(), "zon-zig-cache"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build reference oracle: %v\n%s", err, out)
-	}
+	oracle := buildReferenceOracle(t, zig)
 	var records bytes.Buffer
 	var known []referenceCase
 	for _, c := range cases {
@@ -201,4 +197,60 @@ func revalidateReference(t *testing.T, zig string, cases []referenceCase) {
 		}
 	}
 	t.Logf("revalidated %d recorded verdicts against %s", len(known), zig)
+}
+
+// buildReferenceOracle compiles testdata/oracle/oracle.zig with zig into a
+// temporary directory and returns the binary's path. Zig's cache, shared
+// across runs, makes later builds in the same run quick.
+func buildReferenceOracle(t testing.TB, zig string) string {
+	t.Helper()
+	oracle := filepath.Join(t.TempDir(), "oracle")
+	cache := filepath.Join(os.TempDir(), "zon-zig-cache")
+	cmd := exec.Command(zig, "build-exe", "testdata/oracle/oracle.zig", "-OReleaseSafe", "-femit-bin="+oracle, "--cache-dir", cache, "--global-cache-dir", cache)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build reference oracle: %v\n%s", err, out)
+	}
+	return oracle
+}
+
+// runReferenceOracle feeds inputs to the oracle and returns its verdict line
+// for each. Some std.zig code paths panic on malformed input (Zig 0.17 panics
+// on a char literal holding a truncated UTF-8 sequence); the input that
+// crashed the oracle gets the verdict "CRASH <first stderr line>", and the
+// rest go to a fresh oracle process.
+func runReferenceOracle(t testing.TB, oracle string, inputs []string) []string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "inputs.bin")
+	var verdicts []string
+	for len(verdicts) < len(inputs) {
+		var records bytes.Buffer
+		for _, in := range inputs[len(verdicts):] {
+			if err := binary.Write(&records, binary.LittleEndian, uint32(len(in))); err != nil {
+				t.Fatal(err)
+			}
+			records.WriteString(in)
+		}
+		if err := os.WriteFile(path, records.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(oracle, path)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if s := strings.TrimSuffix(string(out), "\n"); s != "" {
+			verdicts = append(verdicts, strings.Split(s, "\n")...)
+		}
+		if err == nil {
+			break
+		}
+		if _, ok := err.(*exec.ExitError); !ok {
+			t.Fatalf("reference oracle: %v", err)
+		}
+		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		verdicts = append(verdicts, "CRASH "+msg)
+	}
+	if len(verdicts) != len(inputs) {
+		t.Fatalf("reference oracle returned %d verdicts for %d inputs", len(verdicts), len(inputs))
+	}
+	return verdicts
 }

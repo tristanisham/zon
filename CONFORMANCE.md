@@ -19,13 +19,27 @@ reference result is explicitly skipped, while Go rejects it normally.
 and encode behavior, and submits fresh encoder output to Zig. Those cases also
 seed the existing Go fuzzers.
 
+`differential_test.go` generates random documents near the edges of the
+grammar, mutates about half of them at the token and byte level, and checks
+that the library and Zig's front end agree on every one: the same accept or
+reject verdict and the same value. It also marshals random Go values and checks
+that Zig reads back what the library does. It runs only with `ZON_TEST_ZIG`
+set. On 2026-12-08, 500,000 documents (seed 21) and 50,000 marshaled values
+showed no mismatches against Zig 0.17.0 or 0.17.1.
+
+`integral_float_test.go` records how Zig's `std.zon.parse` decodes float
+literals into integer types; with `ZON_TEST_ZIG` set, it checks each recorded
+result against Zig.
+
 ## Reproduce
 
 ```bash
 go test ./...
 ZON_TEST_ZIG=/absolute/path/to/zig go test . \
-  -run 'TestConformance|TestReferenceCorpus|TestZigConformance|TestEncoderRejectsDuplicateTags' \
+  -run 'TestConformance|TestReferenceCorpus|TestZigConformance|TestEncoderRejectsDuplicateTags|TestZigIntegralFloats' \
   -count=1 -v
+ZON_TEST_ZIG=/absolute/path/to/zig go test . -run 'TestDifferential' \
+  -zon.diff.n=500000 -zon.diff.seed=21 -count=1 -v
 go test -race ./...
 go vet ./...
 go test . -run '^$' -fuzz '^FuzzUnmarshalNoPanic$' -fuzztime=15s -parallel=4
@@ -51,18 +65,31 @@ only.
   bytes, and documentation comments. Preserve byte escapes and non-UTF-8 strings.
 - Join multiline string tokens across whitespace and ordinary comments;
   normalize CRLF line endings. Escape DEL when encoding strings.
+- Decode exactly integral float literals (`1.0`, `1e3`, `0x1p4`) into integer
+  destinations, as `std.zon.parse` does. The value is taken at f128 precision,
+  so `9007199254740993.0` decodes exactly into an `int64`. A literal whose
+  magnitude cannot fit is rejected before any large integer is built.
 - Preserve integers beyond 64 bits using `*big.Int` during generic decoding and
   support encoding `big.Int` and `*big.Int`. Convert integer literals in any base
   to Go floats. Narrow overflowing float literals to infinity, matching Zig.
+
+## Known differences
+
+- Zig 0.17's front end accepts a hex float with no digits at all, only an
+  exponent, such as `0x.p64`, and reads it as zero, although Zig's grammar and
+  `std.fmt.parseFloat` reject it. The library rejects it. Spellings with a
+  fraction digit, such as `0x.8` or `0x.0`, are accepted by both.
 
 ## Go API boundaries
 
 Syntax acceptance is separate from conversion to a Go destination. A valid ZON
 value can fail to fit the requested Go type. Integer destinations accept integer
-and character literals; float destinations accept integer and float literals.
-Unlike Zig's typed runtime decoder, the Go API does not coerce integral float
-literals into integer destinations. This follows the library's encoding/json
-style of typed decoding.
+and character literals, and float literals whose value is exactly integral and
+in range, as Zig's typed runtime decoder does; `1.5`, `1e-5`, `inf` and `nan`
+are errors there. `big.Int` destinations accept integral float literals up to
+65535 bits, the width of Zig's widest integer type. Float destinations accept
+integer and float literals. Generic decoding into `any` keeps float literals as
+`float64`.
 
 Generic floats use IEEE float64. Zig's front end parses via f128; double
 rounding and known Zig float-parser differences can produce different low bits.
